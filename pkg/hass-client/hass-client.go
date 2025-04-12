@@ -11,8 +11,15 @@ import (
 	"nhooyr.io/websocket"
 )
 
+// initialCmdId is the initial command ID for the websocket connection.
+const initialCmdId = 2
+
+// ErrInvalidResponse is an error that indicates the response received
+// from the server is invalid or does not meet the expected format.
 var ErrInvalidResponse = errors.New("invalid response")
 
+// StateChange represents a change in the state of a Home Assistant entity.
+// It contains the entity's ID, its previous state, and its new state.
 type StateChange struct {
 	EntityId string
 	OldState string
@@ -39,6 +46,17 @@ type HassClient struct {
 	closeCh  chan struct{}
 }
 
+// Connect initializes and returns a new instance of HassClient. It sets up the
+// client with the provided URL and token, initializes internal state, and starts
+// a background worker to handle client operations.
+//
+// Parameters:
+//   - url: The URL of the Home Assistant server to connect to.
+//   - token: The authentication token to use for connecting to the server.
+//
+// Returns:
+//
+//	*HassClient: A pointer to the initialized HassClient instance.
 func Connect(url, token string) *HassClient {
 	client := HassClient{
 		state: stateInitial,
@@ -48,7 +66,7 @@ func Connect(url, token string) *HassClient {
 
 		conn: nil,
 
-		cmdId: 2,
+		cmdId: initialCmdId,
 
 		eventCmdId:           0,
 		eventSubscribers:     []eventSubscriber{},
@@ -65,6 +83,13 @@ func Connect(url, token string) *HassClient {
 	return &client
 }
 
+// SubscribeStateChanges subscribes to state change events for Home Assistant entities.
+// It returns a channel that will receive StateChange events and a function that can
+// be called to unsubscribe and close the channel.
+//
+// Returns:
+//   - <-chan StateChange: A receive-only channel for state change events.
+//   - func(): A function that can be called to unsubscribe and close the channel.
 func (client *HassClient) SubscribeStateChanges() (<-chan StateChange, func()) {
 	dataCh := make(chan StateChange)
 
@@ -98,12 +123,24 @@ func (client *HassClient) SubscribeStateChanges() (<-chan StateChange, func()) {
 	}
 }
 
+// NotificationConfig holds configuration options for sending notifications.
+// It controls how notifications are grouped and displayed on receiving devices.
 type NotificationConfig struct {
-	Tag     string
-	Group   string
-	Channel string
+	Tag     string // Unique identifier for the notification
+	Group   string // Group identifier for grouping related notifications
+	Channel string // Notification channel identifier
 }
 
+// SendNotification sends a notification to a Home Assistant mobile device.
+//
+// Parameters:
+//   - deviceId: The ID of the mobile device to send the notification to
+//   - title: The title of the notification
+//   - message: The body content of the notification
+//   - config: Configuration options for the notification
+//
+// Returns:
+//   - error: An error if the notification could not be sent
 func (client *HassClient) SendNotification(deviceId, title, message string, config NotificationConfig) error {
 	eventCmdId, ok := <-client.cmdIdCh
 	if !ok {
@@ -140,6 +177,9 @@ func (client *HassClient) SendNotification(deviceId, title, message string, conf
 	return nil
 }
 
+// Close gracefully closes the connection to the Home Assistant server.
+// It waits for the client to be ready before closing, and does nothing
+// if the client is not ready.
 func (client *HassClient) Close() {
 	if !client.waitReady() {
 		return
@@ -148,15 +188,19 @@ func (client *HassClient) Close() {
 	client.closeCh <- struct{}{}
 }
 
+// clientState represents the current state of the HassClient.
 type clientState int
 
 const (
-	stateInitial clientState = iota
-	stateConnecting
-	stateReady
-	stateClosed
+	stateInitial    clientState = iota // Initial state before any connection attempt
+	stateConnecting                    // In the process of connecting to Home Assistant
+	stateReady                         // Connected and ready to send/receive messages
+	stateClosed                        // Connection has been closed
 )
 
+// startWorker starts the main worker goroutine that manages the connection lifecycle.
+// It handles connecting to the Home Assistant server, authentication, event subscription,
+// and reconnecting if the connection is lost.
 func (client *HassClient) startWorker() {
 	for {
 		if client.state == stateInitial || client.state == stateConnecting {
@@ -225,11 +269,21 @@ func (client *HassClient) startWorker() {
 	log.Println("connection closed")
 }
 
+// waitReady waits for the client to be in the ready state.
+// It returns true if the client is ready, or false if the client is closed.
+//
+// Returns:
+//   - bool: true if the client is ready, false if closed
 func (client *HassClient) waitReady() bool {
 	_, ok := <-client.readyCh
 	return ok
 }
 
+// startReadWorker begins a goroutine that continuously reads messages from the
+// Home Assistant WebSocket connection and processes them. It handles event messages
+// and distributes them to all registered subscribers.
+//
+// This worker will notify the main worker to reconnect if the connection is lost.
 func (client *HassClient) startReadWorker() {
 	for {
 		if !client.waitReady() {
@@ -263,30 +317,45 @@ func (client *HassClient) startReadWorker() {
 			}
 
 			client.eventSubscribersLock.Lock()
-			for _, subscriber := range client.eventSubscribers {
+			subscribers := append([]eventSubscriber{}, client.eventSubscribers...)
+			client.eventSubscribersLock.Unlock()
+
+			for _, subscriber := range subscribers {
 				subscriber.dataCh <- StateChange{
 					EntityId: eventMessage.Event.Data.EntityID,
 					OldState: eventMessage.Event.Data.OldState.State,
 					NewState: eventMessage.Event.Data.NewState.State,
 				}
 			}
-			client.eventSubscribersLock.Unlock()
 		}
 	}
 
 	client.reconnCh <- struct{}{}
 }
 
+// eventSubscriber represents a subscriber to state change events.
+// It contains a channel to receive StateChange events.
 type eventSubscriber struct {
 	dataCh chan StateChange
 }
 
+// nextCmdId returns the next available command ID and increments the internal counter.
+//
+// Returns:
+//   - uint: The next available command ID
 func (client *HassClient) nextCmdId() uint {
 	cmdId := client.cmdId
 	client.cmdId++
 	return cmdId
 }
 
+// sendJson marshals the provided data to JSON and sends it over the WebSocket connection.
+//
+// Parameters:
+//   - data: The data to marshal and send
+//
+// Returns:
+//   - error: An error if marshaling or sending the data fails
 func (client *HassClient) sendJson(data interface{}) error {
 	bytes, err := json.Marshal(data)
 	if err != nil {
@@ -304,6 +373,11 @@ func (client *HassClient) sendJson(data interface{}) error {
 	return nil
 }
 
+// readData reads a single message from the WebSocket connection and returns the raw bytes.
+//
+// Returns:
+//   - []byte: The raw message data
+//   - error: An error if reading from the connection fails or if the message type is not text
 func (client *HassClient) readData() ([]byte, error) {
 	msgType, bytes, err := client.conn.Read(context.Background())
 	if err != nil {
@@ -316,6 +390,15 @@ func (client *HassClient) readData() ([]byte, error) {
 	return bytes, nil
 }
 
+// readJson reads a single message from the WebSocket connection and unmarshals it into
+// the provided data structure.
+//
+// Parameters:
+//   - data: A pointer to the structure to unmarshal the JSON data into
+//
+// Returns:
+//   - error: An error if reading from the connection fails, if the message type is not text,
+//     or if unmarshaling fails
 func (client *HassClient) readJson(data interface{}) error {
 	msgType, bytes, err := client.conn.Read(context.Background())
 	if err != nil {
@@ -333,6 +416,15 @@ func (client *HassClient) readJson(data interface{}) error {
 	return nil
 }
 
+// authenticate performs the authentication handshake with the Home Assistant WebSocket API.
+// It reads the initial auth_required message, sends the access token, and verifies
+// that authentication was successful.
+//
+// Parameters:
+//   - token: The Home Assistant long-lived access token
+//
+// Returns:
+//   - error: An error if authentication fails or if unexpected messages are received
 func (client *HassClient) authenticate(token string) error {
 	// Read initial message; should be "auth_required"
 	{
@@ -379,6 +471,12 @@ func (client *HassClient) authenticate(token string) error {
 	return nil
 }
 
+// subscribeStateChanges subscribes to state change events from the Home Assistant WebSocket API.
+// It sends a subscription request for the state_changed event type and verifies
+// that the subscription was successful.
+//
+// Returns:
+//   - error: An error if the subscription fails or if an invalid response is received
 func (client *HassClient) subscribeStateChanges() error {
 	eventCmdId := client.nextCmdId()
 
