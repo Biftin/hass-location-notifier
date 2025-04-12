@@ -1,12 +1,16 @@
-go_files := $(shell find . -type f -name '*.go')
+# Variables
+GO_FILES := $(shell find . -type f -name '*.go')
+BINARY_NAME := hass-location-notifier
+DOCKER_IMAGE := hass-location-notifier
 
-hass-location-notifier: $(go_files)
-	go build -o $@
+# Targets
+$(BINARY_NAME): $(GO_FILES)
+	go build -o $(BINARY_NAME)
 
 .PHONY: docker
 docker:
-	docker build -t hass-location-notifier .
+	docker build -t $(DOCKER_IMAGE) .
 
 .PHONY: clean
 clean:
-	rm hass-location-notifier*
+	rm -f $(BINARY_NAME)
