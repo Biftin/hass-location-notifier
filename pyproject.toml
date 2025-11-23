@@ -1,0 +1,9 @@
+[project]
+name = "hass-location-notifier"
+version = "0.1.0"
+description = "Notifications for when People enter / leave Zones"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "websockets>=15.0.1",
+]
